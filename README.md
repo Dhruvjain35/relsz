@@ -106,7 +106,8 @@ The following points are needed to interpret the table.
 | CHB-MIT, 7 patients | 0.645 | minimum score of 0.55 required in the choice of the ensemble |
 
 The released package, installed as in the container definition and scored with `szcore-evaluation` 0.0.7, reproduces
-the last two values on all 262 recordings (Siena 0.536, CHB-MIT 0.645).
+the last two values on all 262 recordings (Siena 0.536, CHB-MIT 0.645), and the published image
+`ghcr.io/guhan-venkat/relsz:0.3.0` writes identical output files on all 262.
 
 ## Use
 
