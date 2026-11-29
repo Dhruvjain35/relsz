@@ -1,12 +1,20 @@
-"""RelSz inference pipeline.
+"""RelSz 0.3.0 inference pipeline (trained on the TUH EEG Seizure Corpus, TUSZ v2.0.6 training set).
+
+Same signal path as RelSz 0.2.0 (P3); nine networks trained on TUSZ v2.0.6 train only: three channel-set networks,
+three with the left-right asymmetry branch, three channel-set networks trained with a per-channel auxiliary target
+(the auxiliary head is not used at inference). Alarm rule chosen on TUSZ dev: probability >= 0.9 for 1 s (no
+smoothing), no alarm in the first 60 s.
+
 
 EDF (SzCORE standard: 19 unipolar channels or 18 double-banana bipolar channels, 256 Hz)
   -> 18 bipolar channels -> causal 0.5-70 Hz band-pass -> per-channel log-spectrogram (2 s window, 1 s step, 40 bands)
   -> minus the trailing 5-min median of the same channel and band (causal)
-  -> six networks, probabilities averaged: three channel-set networks (net-s2L) and three that also read
-     the left-minus-right difference of the 8 homologous channel pairs (net-s2Las)
+  -> nine networks, probabilities averaged: three channel-set networks (p4-net), three that also read the
+     left-minus-right difference of the 8 homologous channel pairs (p4-neta), and three channel-set networks trained
+     with a per-channel auxiliary target (p4-netaux)
   -> the first 60 s of a file raise no alarm (warm-up: the baseline does not exist yet)
-  -> alarm when the 3 s trailing mean of the probability is >= 0.4 for 5 consecutive seconds (no back-dating).
+  -> alarm while the probability is >= 0.9 (it starts at the first such second and ends when the probability falls
+     below 0.9; no back-dating).
 """
 import os
 
@@ -21,7 +29,7 @@ E19 = ("Fp1", "F3", "C3", "P3", "O1", "F7", "T3", "T5", "Fz", "Cz", "Pz", "Fp2",
 DBANANA = ("Fp1-F3", "F3-C3", "C3-P3", "P3-O1", "Fp1-F7", "F7-T3", "T3-T5", "T5-O1", "Fz-Cz", "Cz-Pz",
            "Fp2-F4", "F4-C4", "C4-P4", "P4-O2", "Fp2-F8", "F8-T4", "T4-T6", "T6-O2")
 LEFT, RIGHT = list(range(0, 8)), list(range(10, 18))  # left and right chains in DBANANA order
-OP = dict(threshold=0.4, smooth=3, consecutive=5)  # alarm rule selected on cross-validated Siena scores
+OP = dict(threshold=0.9, smooth=1, consecutive=1)  # alarm rule selected on TUSZ dev (E15 rule), frozen before T4
 WARMUP_S = 60  # no alarm in a file's first minute; the trailing baseline does not exist yet
 
 
@@ -163,7 +171,7 @@ def load_models():
     if _models is None:
         d = os.path.join(os.path.dirname(os.path.realpath(__file__)), "weights")
         _models = []
-        for tag, cls in (("net-s2L", Net), ("net-s2Las", NetA)):
+        for tag, cls in (("p4-net", Net), ("p4-neta", NetA), ("p4-netaux", Net)):
             for s in (0, 1, 2):
                 m = cls()
                 m.load_state_dict(torch.load(os.path.join(d, f"{tag}_s{s}.pt"), map_location="cpu"))

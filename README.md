@@ -5,10 +5,14 @@ Guhan Venkat (Independent). Contact: guhan.venkatachalapathi@gmail.com
 RelSz is a seizure detection algorithm for long-term scalp electroencephalography (EEG). It is packaged in the
 format of the SzCORE benchmark (https://epilepsybenchmarks.com): it reads one EDF recording and writes one annotation
 file. This repository contains the inference code, the trained weights and the container definition. It does not
-contain training code.
+contain training code or any EEG data.
 
 The detector is causal. The alarm state at any second depends only on samples recorded up to that second, so
 processing a stored recording gives the same output as processing it as a stream.
+
+**Versions.** This is version 0.3.0, trained on the TUH EEG Seizure Corpus (TUSZ). Version 0.2.0, trained on the
+Siena and SeizeIT2 datasets without any TUH data, remains available as the image `ghcr.io/guhan-venkat/relsz:0.2.0`;
+its code, weights, description and results are in this repository's history (commit `0d7d209`).
 
 ## Method
 
@@ -21,91 +25,88 @@ processing a stored recording gives the same output as processing it as a stream
 4. Patient-relative normalisation. From each channel and band, the median over the preceding five minutes of the
    same channel and band is subtracted (computed on 10 s block means). The network therefore receives the deviation
    of the EEG from the recent baseline of the same recording, not its absolute power.
-5. Networks. Six convolutional networks are evaluated and their output probabilities are averaged.
+5. Networks. Nine convolutional networks are evaluated and their output probabilities are averaged.
    - Three networks (82,161 parameters each) encode the 40-band spectrum of every channel with a shared encoder,
      apply causal dilated temporal convolutions per channel, pool over the channels that are present (mean and
      maximum), and apply further causal temporal convolutions to produce one logit per second.
    - Three networks (136,001 parameters each) have the same structure and a second branch. The second branch receives
      the difference between the relative spectra of the eight homologous left and right bipolar derivations.
-   - The receptive field is 27 s. The ensemble has 654,486 parameters.
+   - Three networks (82,161 parameters each) have the structure of the first group and were trained with an
+     additional per-channel seizure target. The per-channel output is not used at inference.
+   - The receptive field is 27 s. The ensemble has 900,969 parameters.
 6. Alarm rule. No alarm is raised in the first 60 s of a recording, because the baseline is not yet defined. After
-   that, an alarm starts when the 3 s trailing mean of the probability has been at or above 0.4 for 5 consecutive
-   seconds, and ends when the trailing mean falls below 0.4. Alarm onsets are not moved backwards in time.
+   that, the alarm is on in every second in which the averaged probability is at or above 0.9. Alarm onsets are not
+   moved backwards in time.
 
-## Training data
+The signal path (steps 1 to 4) and the network structures are those of version 0.2.0.
 
-| Dataset | Subjects | Montage | Use |
-|---|---|---|---|
-| Siena Scalp EEG Database (PhysioNet) | 14 adults, aged 20 to 71 years | 10-20 scalp EEG | training; selection of the alarm rule by cross-validation |
-| SeizeIT2 (OpenNeuro) | 125 patients with focal epilepsy | two behind-the-ear channels | training |
-| CHB-MIT Scalp EEG Database (PhysioNet), 7 patients | aged 3 to 14 years | bipolar scalp EEG | development (model selection); not used for training |
-| CHB-MIT Scalp EEG Database (PhysioNet), 16 patients | aged 1.5 to 22 years | bipolar scalp EEG | held-out evaluation; not used for training or tuning (see the notes under the results table) |
+## Training data and model selection
 
-No data from the Temple University Hospital EEG corpus were used. Each network was trained for 12,000 steps with
-AdamW (learning rate 0.001, one-cycle schedule, weight decay 0.01) on 60 s windows, alternating between batches from
-the two training datasets. For scalp recordings a random subset of 2 to 18 channels was drawn per batch. Three
-random seeds were trained for each of the two network types.
+| Dataset | Patients | Use |
+|---|---|---|
+| TUSZ v2.0.6, training set | 579 | training |
+| TUSZ v2.0.6, development set | 53 | choice of the ensemble and of the alarm rule |
+| Siena Scalp EEG Database (PhysioNet) | 14 adults | minimum score required in the choice of the ensemble; not used for training |
+| CHB-MIT Scalp EEG Database (PhysioNet), 7 patients | 7 | minimum score required in the choice of the ensemble; not used for training |
+| TUSZ v2.0.6, evaluation set | 43 | held-out evaluation, read once after the model was frozen |
 
-The CHB-MIT database is a paediatric cohort. Its 23 patients were divided into the development and held-out groups by
-a seeded random split, stratified by seizure count, that was fixed before any model was trained. The age of one
-held-out patient is not recorded in the database.
+Each network was trained for 12,000 steps with AdamW (learning rate 0.001, one-cycle schedule, weight decay 0.01) on
+60 s windows of the TUSZ training set, with a random subset of channels drawn per batch. Three random seeds were
+trained for each of the three network types. The ensemble was the one with the highest development F1 among
+ensembles of three-seed groups that kept an F1 of at least 0.50 on Siena and 0.55 on the 7 CHB-MIT patients. The alarm
+rule was chosen on the development set as the rule with the fewest false alarms among those within 0.02 of the
+highest development F1.
+
+Use of the TUH EEG Corpus is governed by its own data agreement with the Neural Engineering Data Consortium (Temple
+University). No TUH data, and nothing derived from individual TUH recordings other than the network weights, are
+included in this repository.
 
 ## Evaluation
 
 All results use the event-based scoring of SzCORE (`szcore-evaluation` 0.0.7, default settings) and are means over
 subjects, as on the SzCORE leaderboard.
 
-### Held-out patients
+### Held-out TUSZ evaluation set
 
-The 16 held-out CHB-MIT patients comprise 737.6 h of EEG and 153 reference seizure events.
+The 43 patients of the TUSZ v2.0.6 evaluation set comprise 128.6 h of EEG and 282 reference seizure events; 13 of
+the patients have no seizure.
 
-| Detector | Causal | F1 | Sensitivity | Precision | False alarms per 24 h | Median latency | Seizures detected | False alarms |
-|---|---|---|---|---|---|---|---|---|
-| RelSz (this release) | yes | 0.493 | 0.566 | 0.623 | 1.13 | 24.5 s | 54 of 153 | 33 |
-| RelSz, earlier three-network version | yes | 0.441 | 0.509 | 0.629 | 1.32 | 22.0 s | 47 of 153 | 37 |
-| SeizureTransformer, published weights and settings | no | 0.303 | 0.592 | 0.311 | 26.8 | 6.0 s | 71 of 153 | 696 |
+| Detector | Causal | F1 | Sensitivity | Precision | False alarms per 24 h | Median latency |
+|---|---|---|---|---|---|---|
+| RelSz 0.3.0 (this release) | yes | 0.686 | 0.86 | 0.72 | 9.7 | 15 s |
+| SeizureTransformer, published weights and settings | no | 0.476 | 0.58 | 0.58 | 22.4 | 6 s |
+| RelSz 0.2.0 (no TUH data in training) | yes | 0.450 | 0.48 | 0.74 | 5.7 | 25 s |
 
-Differences in F1, with 95% confidence intervals from a paired bootstrap over patients (10,000 resamples):
+Differences in F1, with 95% confidence intervals from a paired bootstrap over patients:
 
-- RelSz minus SeizureTransformer: +0.190 (+0.077 to +0.297).
-- RelSz minus the earlier three-network version: +0.052 (+0.021 to +0.088). The F1 was higher in 8 patients and
-  lower in none.
+- RelSz 0.3.0 minus SeizureTransformer: +0.209 (+0.078 to +0.341). The F1 was higher in 25 patients and lower in 2.
+- RelSz 0.3.0 minus RelSz 0.2.0: +0.236 (+0.063 to +0.399).
 
 SeizureTransformer (Wu, Zhao and Yener, arXiv:2504.00336) is the highest-ranked entry of the 2025 SzCORE challenge.
 It was run here from its public SzCORE container with its published weights, decision threshold and post-processing.
+It was trained on the TUSZ training set and the Siena database.
 
 The following points are needed to interpret the table.
 
-- The earlier three-network version consists of the three networks without the asymmetry branch, with an alarm when
-  the probability has been at or above 0.8 for 2 s.
-- The held-out patients were never used for training or tuning. They were used for evaluation on three occasions.
-  The first scored the three-network version. The second tested a fusion of that version with SeizureTransformer,
-  which was not adopted. The third compared the three-network and six-network versions, and the six-network version
-  was retained because its F1 was higher and its false alarm rate was not higher. The value 0.493 is therefore the
-  higher of two candidate scores.
-- SeizureTransformer requires unipolar input, and CHB-MIT is distributed in a bipolar montage. Its input was
-  reconstructed from the bipolar signals by least squares. On the Siena database, where both forms are available,
-  this reconstruction lowered the F1 of SeizureTransformer by 0.059 (from 0.706 to 0.647). The comparison above
-  therefore carries a bias of about 0.06 against SeizureTransformer.
-- SeizureTransformer detected more seizures (71 against 54). The difference in F1 comes from the number of false
-  alarms (696 against 33).
-- SeizureTransformer is not causal. Its median latency of 6.0 s is obtained with access to the whole recording.
-- RelSz detected none of the 17 held-out seizures shorter than 20 s, and no seizure in 3 of the 16 patients.
+- The evaluation set was read for this release once, after the ensemble and the alarm rule had been fixed on the
+  development set. Before that, it had been read once for version 0.2.0 and SeizureTransformer.
+- The ensemble was chosen among many development variants, so its development F1 (0.460) is optimistic. On the
+  evaluation set every detector scored higher than on the development set (version 0.2.0: 0.23 to 0.45;
+  SeizureTransformer: 0.33 to 0.48; this release: 0.46 to 0.69).
+- 7 of the 13 patients without seizures received at least one false alarm (SeizureTransformer: 4 of 13).
+- SeizureTransformer is not causal. Its median latency of 6 s is obtained with access to the whole recording.
+- All results come from one corpus, recorded at one hospital.
 
-### Other populations
+### Other populations (used in model selection)
 
-| Population | F1 | Seizures detected | False alarms | Note |
-|---|---|---|---|---|
-| CHB-MIT development group, 7 patients | 0.657 | 23 of 47 | 7 | used for model selection |
-| Siena, 14 adults, cross-validated by patient | 0.669 | 27 of 47 | 3 | one random seed; the alarm rule was selected on these scores |
-| Helsinki neonatal EEG dataset, 79 neonates | 0.095 | 22 of 277 | 3 | no neonatal data in training |
+| Population | F1 | Note |
+|---|---|---|
+| TUSZ development set, 53 patients | 0.460 | ensemble and alarm rule chosen on these scores |
+| Siena, 14 adults | 0.536 | minimum score of 0.50 required in the choice of the ensemble |
+| CHB-MIT, 7 patients | 0.645 | minimum score of 0.55 required in the choice of the ensemble |
 
-The detector is not suitable for neonatal EEG. On the adults of the Siena database the asymmetry networks did not
-change performance measurably relative to the three-network version (F1 0.669 against 0.659). The improvement was
-observed in the paediatric CHB-MIT cohort.
-
-Performance on adult patients from a centre not represented in the training data has not been measured by the
-author. The SzCORE benchmark evaluates submissions on such data.
+The released package, installed as in the container definition and scored with `szcore-evaluation` 0.0.7, reproduces
+the last two values on all 262 recordings (Siena 0.536, CHB-MIT 0.645).
 
 ## Use
 
@@ -115,7 +116,7 @@ With Docker, as the SzCORE benchmark runs it:
 docker run --rm --network none \
   -v /path/to/recordings:/data -v /path/to/results:/output \
   -e INPUT=recording.edf -e OUTPUT=recording.tsv \
-  ghcr.io/guhanvenkat10/relsz:0.2.0
+  ghcr.io/guhan-venkat/relsz:0.3.0
 ```
 
 From source (Python 3.10 or later):
@@ -125,16 +126,19 @@ pip install .
 python -m relsz recording.edf recording.tsv
 ```
 
-The output is a tab-separated annotation file in the SzCORE format. Processing one hour of 18-channel EEG takes about
-5 s on a desktop CPU (median over 221 recordings, six threads, including file loading). No GPU and no network access
+The output is a tab-separated annotation file in the SzCORE format. Processing one hour of EEG takes about 12 s with
+four CPU threads (median over 262 CHB-MIT and Siena recordings, including file loading). No GPU and no network access
 are required at run time.
 
 ## Limitations
 
-- None of the 17 held-out seizures shorter than 20 s was detected.
-- No seizure was detected in 3 of the 16 held-out patients.
-- The median detection latency on the held-out patients was 24.5 s after the annotated onset.
-- The detector expects the standard 10-20 scalp montage and has not been validated on other electrode layouts.
+- The detector raises about 10 false alarms per 24 h on the TUSZ evaluation set, and 7 of 13 patients without
+  seizures received at least one. A rate near 1 per 24 h is the usual clinical goal.
+- The median detection latency on the TUSZ evaluation set was 15 s after the annotated onset.
+- The detector expects the standard 10-20 scalp montage and has not been validated on other electrode layouts or on
+  neonatal EEG.
+- Performance on data from centres not represented in model selection has not been measured by the author. The
+  SzCORE benchmark evaluates submissions on such data.
 - The software is a research implementation. It is not a medical device and must not be used for clinical decisions.
 
 ## References
@@ -145,14 +149,13 @@ are required at run time.
   Empirical Benchmark via the SzCORE Challenge. arXiv:2505.18191.
 - Wu K, Zhao Z, Yener B. Large EEG-U-Transformer for Time-Step Level Detection Without Pre-Training.
   arXiv:2504.00336. (SeizureTransformer.)
+- Shah V, von Weltin E, Lopez S, et al. The Temple University Hospital Seizure Detection Corpus. Frontiers in
+  Neuroinformatics 12:83 (2018).
+- Obeid I, Picone J. The Temple University Hospital EEG Data Corpus. Frontiers in Neuroscience 10:196 (2016).
 - Detti P, Vatti G, Zabalo Manrique de Lara G. EEG Synchronization Analysis for Seizure Prediction: A Study on Data
   of Noninvasive Recordings. Processes 8(7):846 (2020). Siena Scalp EEG Database, PhysioNet.
 - Shoeb A. Application of Machine Learning to Epileptic Seizure Onset Detection and Treatment. PhD thesis,
   Massachusetts Institute of Technology (2009). CHB-MIT Scalp EEG Database, PhysioNet.
-- Bhagubai M, Chatzichristos C, Swinnen L, et al. SeizeIT2: Wearable Dataset Of Patients With Focal Epilepsy.
-  arXiv:2502.01224.
-- Stevenson NJ, Tapani K, Lauronen L, Vanhatalo S. A dataset of neonatal EEG recordings with seizure annotations.
-  Scientific Data 6:190039 (2019).
 
 ## Licence
 

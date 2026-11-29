@@ -2,10 +2,10 @@ cff-version: 1.2.0
 message: "If you use this software, please cite it as below."
 title: "RelSz: a causal, patient-relative seizure detector for scalp EEG"
 type: software
-version: 0.2.0
-date-released: "2026-10-06"
+version: 0.3.0
+date-released: "2026-11-28"
 license: CC-BY-NC-4.0
-repository-code: "https://github.com/guhanvenkat10/relsz"
+repository-code: "https://github.com/guhan-venkat/relsz"
 authors:
   - given-names: Guhan
     family-names: Venkat
