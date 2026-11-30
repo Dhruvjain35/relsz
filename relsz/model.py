@@ -1,21 +1,17 @@
-"""RelSz 0.3.0 inference pipeline (trained on the TUH EEG Seizure Corpus, TUSZ v2.0.6 training set).
+"""RelSz P6 inference pipeline (Phase 4 candidate; TUSZ-trained; not released, not submitted).
 
-Same signal path as RelSz 0.2.0 (P3); nine networks trained on TUSZ v2.0.6 train only: three channel-set networks,
-three with the left-right asymmetry branch, three channel-set networks trained with a per-channel auxiliary target
-(the auxiliary head is not used at inference). Alarm rule chosen on TUSZ dev: probability >= 0.9 for 1 s (no
-smoothing), no alarm in the first 60 s.
-
-
-EDF (SzCORE standard: 19 unipolar channels or 18 double-banana bipolar channels, 256 Hz)
+EDF (SzCORE standard: 19 unipolar or 18 double-banana bipolar channels, 256 Hz)
   -> 18 bipolar channels -> causal 0.5-70 Hz band-pass -> per-channel log-spectrogram (2 s window, 1 s step, 40 bands)
-  -> minus the trailing 5-min median of the same channel and band (causal)
-  -> nine networks, probabilities averaged: three channel-set networks (p4-net), three that also read the
-     left-minus-right difference of the 8 homologous channel pairs (p4-neta), and three channel-set networks trained
-     with a per-channel auxiliary target (p4-netaux)
-  -> the first 60 s of a file raise no alarm (warm-up: the baseline does not exist yet)
-  -> alarm while the probability is >= 0.9 (it starts at the first such second and ends when the probability falls
-     below 0.9; no back-dating).
+  -> input = [relative: minus the trailing 5-min median of the same channel and band (causal)]
+             ++ [absolute: log power standardised per band with TUSZ-train constants]   (80 bands per channel)
+     (the networks were trained with one random overall-level shift per window on the absolute half: E73 S2)
+  -> nine networks (3 channel-set, 3 with the left-right asymmetry branch, 3 trained with a per-channel auxiliary
+     target), probabilities averaged
+  -> run 20 times: all channels, and with each of the 19 electrodes removed; the score is the minimum over the 19
+     electrode-removed runs (an alarm must survive the loss of any one electrode; E78)
+  -> no alarm in the first 60 s; alarm when the 3 s trailing mean is >= 0.8 (frozen on TUSZ dev: P6, EXPERIMENTS.md).
 """
+import json
 import os
 
 import numpy as np
@@ -29,7 +25,7 @@ E19 = ("Fp1", "F3", "C3", "P3", "O1", "F7", "T3", "T5", "Fz", "Cz", "Pz", "Fp2",
 DBANANA = ("Fp1-F3", "F3-C3", "C3-P3", "P3-O1", "Fp1-F7", "F7-T3", "T3-T5", "T5-O1", "Fz-Cz", "Cz-Pz",
            "Fp2-F4", "F4-C4", "C4-P4", "P4-O2", "Fp2-F8", "F8-T4", "T4-T6", "T6-O2")
 LEFT, RIGHT = list(range(0, 8)), list(range(10, 18))  # left and right chains in DBANANA order
-OP = dict(threshold=0.9, smooth=1, consecutive=1)  # alarm rule selected on TUSZ dev (E15 rule), frozen before T4
+OP = dict(threshold=0.8, smooth=3, consecutive=1)  # P6 pick rule, frozen on TUSZ dev before any eval read
 WARMUP_S = 60  # no alarm in a file's first minute; the trailing baseline does not exist yet
 
 
@@ -56,8 +52,9 @@ def relative(a, minutes=5, block=10):
     return a - ref
 
 
-def relspec(x, chunk=3600):
-    """x: (C, T) bipolar uV at 256 Hz -> (n_sec, C, 40) relative log-spectrogram; all-zero channels stay all-zero."""
+def spectra(x, chunk=3600):
+    """x: (C, T) bipolar uV at 256 Hz -> (abs, rel), each (n_sec, C, 40) float16 as the research cache stores them
+    (tusz_prep._cache_one): absolute log power (missing channels zero) and relative log power (clipped +/-20)."""
     sos = butter(4, [0.5, 70], btype="band", fs=FS, output="sos")
     valid = np.abs(x).sum(1) > 0
     x = sosfilt(sos, x.astype(np.float64), axis=1).astype(np.float32)
@@ -79,10 +76,34 @@ def relspec(x, chunk=3600):
         w = w - w.mean(-1, keepdim=True)
         P = torch.fft.rfft(w * hann, dim=-1).abs() ** 2
         out.append(torch.log(P @ M.T + 1e-3).permute(1, 0, 2).numpy())
-    L = np.concatenate(out, 0)
-    R = relative(L.reshape(n, C * NB)).reshape(n, C, NB)
+    L = np.concatenate(out, 0) if out else np.zeros((0, C, NB), np.float32)
+    R = relative(L.reshape(n, C * NB)).reshape(n, C, NB) if n else L.copy()
     R[:, ~valid] = 0
-    return np.clip(R, -20, 20).astype(np.float16)
+    L[:, ~valid] = 0
+    return L.astype(np.float16), np.clip(R, -20, 20).astype(np.float16)
+
+
+def model_input(A, R):
+    """(abs, rel) float16 -> (n, 18, 80) float32: rel ++ standardised abs (tusz_train.Prep, inp="both")."""
+    st = _stats()
+    ab = np.asarray(A, np.float32)
+    v = (np.abs(ab).sum((0, 2)) > 0)[None, :, None]
+    z = np.clip(((ab - st["mu"]) / st["sd"]) * v, -20, 20)
+    return np.concatenate([np.asarray(R, np.float32), z], 2)
+
+
+_st = None
+
+
+def _stats():
+    global _st
+    if _st is None:
+        d = json.load(open(os.path.join(os.path.dirname(os.path.realpath(__file__)), "weights", "abs_stats.json")))
+        _st = dict(mu=np.array(d["mu"], np.float32)[None, None, :], sd=np.array(d["sd"], np.float32)[None, None, :])
+    return _st
+
+
+ELEC_CH = [[i for i, p in enumerate(DBANANA) if e in p.split("-")] for e in sorted({e for p in DBANANA for e in p.split("-")})]
 
 
 class CausalConv(nn.Module):
@@ -171,27 +192,39 @@ def load_models():
     if _models is None:
         d = os.path.join(os.path.dirname(os.path.realpath(__file__)), "weights")
         _models = []
-        for tag, cls in (("p4-net", Net), ("p4-neta", NetA), ("p4-netaux", Net)):
+        for tag, cls in (("p6-net", Net), ("p6-neta", NetA), ("p6-netaux", Net)):
             for s in (0, 1, 2):
-                m = cls()
+                m = cls(nf=80)
                 m.load_state_dict(torch.load(os.path.join(d, f"{tag}_s{s}.pt"), map_location="cpu"))
                 _models.append(m.eval())
     return _models
 
 
 @torch.no_grad()
-def score(spec, chunk=4096):
-    valid = torch.from_numpy(np.abs(spec).sum((0, 2)) > 0)[None]
-    models = load_models()
-    out = np.zeros(len(spec), np.float32)
-    for m in models:
+def score9(x, chunk=4096):
+    """x: (n, 18, 80) model input -> nine-net mean probability (n,)."""
+    valid = torch.from_numpy(np.abs(x).sum((0, 2)) > 0)[None]
+    out = np.zeros(len(x), np.float32)
+    for m in load_models():
         probs = []
-        for a in range(0, len(spec), chunk):
+        for a in range(0, len(x), chunk):
             lo = max(0, a - RF)
-            x = torch.from_numpy(np.asarray(spec[lo: a + chunk], dtype=np.float32))[None]
-            probs.append(torch.sigmoid(m(x, valid))[0, a - lo:].numpy())
-        out += np.concatenate(probs) / len(models)
+            xt = torch.from_numpy(np.asarray(x[lo: a + chunk], dtype=np.float32))[None]
+            probs.append(torch.sigmoid(m(xt, valid))[0, a - lo:].numpy())
+        out += (np.concatenate(probs) if probs else 0) / 9
     return out
+
+
+def score(A, R):
+    """P6 score: minimum over the 19 leave-one-electrode-out runs of the nine-net mean."""
+    best = None
+    for chs in ELEC_CH:
+        Aj, Rj = np.array(A), np.array(R)
+        Aj[:, chs] = 0
+        Rj[:, chs] = 0
+        p = score9(model_input(Aj, Rj))
+        best = p if best is None else np.minimum(best, p)
+    return best
 
 
 def causal_mean(p, k):
@@ -223,6 +256,6 @@ def detect(data, montage_is_bipolar):
     x = np.asarray(data, dtype=np.float32)
     if not montage_is_bipolar:
         x = bipolar_matrix() @ x
-    p = score(relspec(x))
+    p = score(*spectra(x))
     p[:WARMUP_S] = 0
     return alarm_mask(p, **OP)
