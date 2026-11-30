@@ -1,15 +1,11 @@
-"""RelSz P6 inference pipeline (Phase 4 candidate; TUSZ-trained; not released, not submitted).
+"""RelSz P7 inference pipeline (two-key alarm; Phase 4 candidate P7; TUSZ-trained).
 
-EDF (SzCORE standard: 19 unipolar or 18 double-banana bipolar channels, 256 Hz)
-  -> 18 bipolar channels -> causal 0.5-70 Hz band-pass -> per-channel log-spectrogram (2 s window, 1 s step, 40 bands)
-  -> input = [relative: minus the trailing 5-min median of the same channel and band (causal)]
-             ++ [absolute: log power standardised per band with TUSZ-train constants]   (80 bands per channel)
-     (the networks were trained with one random overall-level shift per window on the absolute half: E73 S2)
-  -> nine networks (3 channel-set, 3 with the left-right asymmetry branch, 3 trained with a per-channel auxiliary
-     target), probabilities averaged
-  -> run 20 times: all channels, and with each of the 19 electrodes removed; the score is the minimum over the 19
-     electrode-removed runs (an alarm must survive the loss of any one electrode; E78)
-  -> no alarm in the first 60 s; alarm when the 3 s trailing mean is >= 0.8 (frozen on TUSZ dev: P6, EXPERIMENTS.md).
+Same spectra as P6. Two scores per second:
+  key 1 (sensitivity): the nine RelSz 0.3.0 networks on the relative spectrum, probabilities averaged;
+  key 2 (confirmation): RelSz 0.4.0 (P6): nine networks on relative ++ level-invariant absolute spectra, minimum over
+         the 19 leave-one-electrode-out runs.
+Alarm: no alarm in the first 60 s; on while the 3 s trailing means of BOTH keys are >= 0.8 (rule frozen on TUSZ dev by
+2-fold patient cross-validation, A30; EXPERIMENTS.md "P7 frozen").
 """
 import json
 import os
@@ -25,7 +21,7 @@ E19 = ("Fp1", "F3", "C3", "P3", "O1", "F7", "T3", "T5", "Fz", "Cz", "Pz", "Fp2",
 DBANANA = ("Fp1-F3", "F3-C3", "C3-P3", "P3-O1", "Fp1-F7", "F7-T3", "T3-T5", "T5-O1", "Fz-Cz", "Cz-Pz",
            "Fp2-F4", "F4-C4", "C4-P4", "P4-O2", "Fp2-F8", "F8-T4", "T4-T6", "T6-O2")
 LEFT, RIGHT = list(range(0, 8)), list(range(10, 18))  # left and right chains in DBANANA order
-OP = dict(threshold=0.8, smooth=3, consecutive=1)  # P6 pick rule, frozen on TUSZ dev before any eval read
+T1, T2, SMOOTH, HOLD = 0.8, 0.8, 3, 1  # P7 rule (key-1 threshold, key-2 threshold, smoothing, hold)
 WARMUP_S = 60  # no alarm in a file's first minute; the trailing baseline does not exist yet
 
 
@@ -200,6 +196,38 @@ def load_models():
     return _models
 
 
+_models4 = None
+
+
+def load_models4():
+    global _models4
+    if _models4 is None:
+        d = os.path.join(os.path.dirname(os.path.realpath(__file__)), "weights")
+        _models4 = []
+        for tag, cls in (("p4-net", Net), ("p4-neta", NetA), ("p4-netaux", Net)):
+            for s in (0, 1, 2):
+                m = cls(nf=40)
+                m.load_state_dict(torch.load(os.path.join(d, f"{tag}_s{s}.pt"), map_location="cpu"))
+                _models4.append(m.eval())
+    return _models4
+
+
+@torch.no_grad()
+def score_p4(R, chunk=4096):
+    """Key 1: RelSz 0.3.0's nine-network mean on the relative spectrum (n, 18, 40)."""
+    x = np.asarray(R, np.float32)
+    valid = torch.from_numpy(np.abs(x).sum((0, 2)) > 0)[None]
+    out = np.zeros(len(x), np.float32)
+    for m in load_models4():
+        probs = []
+        for a in range(0, len(x), chunk):
+            lo = max(0, a - RF)
+            xt = torch.from_numpy(x[lo: a + chunk])[None]
+            probs.append(torch.sigmoid(m(xt, valid))[0, a - lo:].numpy())
+        out += (np.concatenate(probs) if probs else 0) / 9
+    return out
+
+
 @torch.no_grad()
 def score9(x, chunk=4096):
     """x: (n, 18, 80) model input -> nine-net mean probability (n,)."""
@@ -256,6 +284,18 @@ def detect(data, montage_is_bipolar):
     x = np.asarray(data, dtype=np.float32)
     if not montage_is_bipolar:
         x = bipolar_matrix() @ x
-    p = score(*spectra(x))
-    p[:WARMUP_S] = 0
-    return alarm_mask(p, **OP)
+    A, R = spectra(x)
+    k1 = causal_mean(score_p4(R), SMOOTH) >= T1
+    k2 = causal_mean(score(A, R), SMOOTH) >= T2
+    ok = k1 & k2
+    ok[:WARMUP_S] = False
+    m = np.zeros(len(ok), np.uint8)
+    run, state = 0, False
+    for i, v in enumerate(ok):
+        run = run + 1 if v else 0
+        if not state and run >= HOLD:
+            state = True
+        elif state and not v:
+            state = False
+        m[i] = state
+    return m

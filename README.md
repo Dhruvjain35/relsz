@@ -10,10 +10,10 @@ contain training code or any EEG data.
 The detector is causal. The alarm state at any second depends only on samples recorded up to that second, so
 processing a stored recording gives the same output as processing it as a stream.
 
-**Versions.** This is version 0.4.0, trained on the TUH EEG Seizure Corpus (TUSZ) with the aim of fewer false alarms.
-Version 0.3.0 (TUSZ-trained, relative input only) remains available as the image `ghcr.io/guhan-venkat/relsz:0.3.0`
-and version 0.2.0 (Siena and SeizeIT2, no TUH data) as `ghcr.io/guhan-venkat/relsz:0.2.0`; their code, weights,
-descriptions and results are in this repository's history.
+**Versions.** This is version 0.5.0, a two-key alarm that combines the networks of versions 0.3.0 and 0.4.0, both
+trained on the TUH EEG Seizure Corpus (TUSZ). Versions 0.4.0, 0.3.0 and 0.2.0 remain available as the images
+`ghcr.io/guhan-venkat/relsz:0.4.0`, `:0.3.0` and `:0.2.0`; their code, weights, descriptions and results are in this
+repository's history.
 
 ## Method
 
@@ -37,9 +37,12 @@ descriptions and results are in this repository's history.
    an additional per-channel seizure target (not used at inference). The receptive field is 27 s.
 6. Electrode consensus. The ensemble is run once for each of the 19 electrodes with that electrode's derivations
    removed (treated as absent channels). The score of each second is the minimum over these 19 runs, so an alarm cannot
-   rest on a single electrode.
-7. Alarm rule. No alarm is raised in the first 60 s of a recording. After that, the alarm is on in every second in
-   which the 3 s trailing mean of the score is at or above 0.8. Alarm onsets are not moved backwards in time.
+   rest on a single electrode. This is the version 0.4.0 score ("key 2").
+7. Second key. The nine networks of version 0.3.0 (relative view only, no electrode consensus) are averaged ("key 1";
+   more sensitive, more false alarms).
+8. Alarm rule. No alarm is raised in the first 60 s of a recording. After that, the alarm is on in every second in
+   which the 3 s trailing means of both keys are at or above 0.8. Alarm onsets are not moved backwards in time. The
+   rule was chosen on the TUSZ development set by two-fold cross-validation over patients.
 
 ## Training data and model selection
 
@@ -73,25 +76,25 @@ subjects, as on the SzCORE leaderboard, unless marked pooled.
 
 | Detector | Causal | F1 | Sensitivity | Precision | False alarms per 24 h | Patients without seizures alarmed | Median latency |
 |---|---|---|---|---|---|---|---|
-| RelSz 0.4.0 (this release) | yes | 0.704 | 0.70 | 0.87 | 3.2 | 2 of 13 | 14 s |
+| RelSz 0.5.0 (this release) | yes | 0.720 | 0.68 | 0.91 | 1.9 | 1 of 13 | 16 s |
+| RelSz 0.4.0 | yes | 0.704 | 0.70 | 0.87 | 3.2 | 2 of 13 | 14 s |
 | RelSz 0.3.0 | yes | 0.686 | 0.86 | 0.72 | 9.7 | 7 of 13 | 15 s |
 | LookAroundNet, TUSZ-only, retrained from its released code (3-model ensemble) | no | 0.674 | 0.74 | 0.80 | 6.8 | 2 of 13 | 10 s |
 | LookAroundNet, retrained with past-only context, read causally | yes | 0.643 | | | 10.5 | 4 of 13 | 30 s |
 | SeizureTransformer, published weights and settings | no | 0.476 | 0.58 | 0.58 | 22.4 | 4 of 13 | 6 s |
 
-Differences in F1 (RelSz 0.4.0 minus the other detector), with 95% confidence intervals from a paired bootstrap over
+Differences in F1 (RelSz 0.5.0 minus the other detector), with 95% confidence intervals from a paired bootstrap over
 patients:
 
-- SeizureTransformer: +0.228 (+0.105 to +0.360).
-- LookAroundNet (offline ensemble): +0.031 (-0.085 to +0.151); not separated. Pooled event F1: 0.814 vs 0.769, difference
-  interval +0.009 to +0.103.
-- LookAroundNet (causal): +0.062 (-0.070 to +0.198); not separated.
-- RelSz 0.3.0: +0.019 (-0.090 to +0.137); not separated. Version 0.4.0 has a third of the false alarms and higher
-  precision, and lower sensitivity (it is lower than 0.3.0 in 15 patients and higher in 4).
+- SeizureTransformer: +0.243 (+0.124 to +0.376).
+- LookAroundNet (offline ensemble): +0.046 (-0.065 to +0.165); not separated.
+- LookAroundNet (causal): +0.077 (-0.051 to +0.213); not separated.
+- RelSz 0.3.0: +0.034 (-0.086 to +0.161); not separated. Version 0.5.0 has a fifth of 0.3.0's false alarms and higher
+  precision, and lower sensitivity.
+- RelSz 0.4.0: +0.015 (-0.022 to +0.072); not separated.
 
-A second operating point, frozen on the development set before the evaluation (score at or above 0.9 for 3 s), gives
-F1 0.606, sensitivity 0.53, precision 0.94, 1.3 false alarms per 24 h and no false alarm in any patient without
-seizures. It is not the default rule of the container.
+Versions 0.4.0 and 0.5.0 were both read once on the evaluation set (two Phase 4 candidates); with that multiplicity
+neither is separated from LookAroundNet.
 
 SeizureTransformer (Wu, Zhao and Yener, arXiv:2504.00336) is the highest-ranked entry of the 2025 SzCORE challenge; it
 was run from its public SzCORE container. LookAroundNet (Sverrisson and Gudmundsson, arXiv:2601.06016) was retrained
@@ -110,9 +113,9 @@ The following points are needed to interpret the table.
 
 | Population | F1 | False alarms per 24 h |
 |---|---|---|
-| TUSZ development set, 53 patients | 0.490 | 16.4 |
-| Siena, 14 adults | 0.596 | 1.2 |
-| CHB-MIT, 7 patients | 0.661 | 2.6 |
+| TUSZ development set, 53 patients | 0.484 | 15.7 |
+| Siena, 14 adults | 0.575 | 1.2 |
+| CHB-MIT, 7 patients | 0.655 | 0.8 |
 
 ## Use
 
@@ -122,7 +125,7 @@ With Docker, as the SzCORE benchmark runs it:
 docker run --rm --network none \
   -v /path/to/recordings:/data -v /path/to/results:/output \
   -e INPUT=recording.edf -e OUTPUT=recording.tsv \
-  ghcr.io/guhan-venkat/relsz:0.4.0
+  ghcr.io/guhan-venkat/relsz:0.5.0
 ```
 
 From source (Python 3.10 or later):
@@ -138,10 +141,10 @@ network access are required at run time.
 
 ## Limitations
 
-- The detector raises about 3 false alarms per 24 h on the TUSZ evaluation set (1.3 at the stricter operating point);
-  a rate near 1 per 24 h at high sensitivity is the usual clinical goal, and sensitivity at that rate is about 0.5.
-- Its sensitivity on the TUSZ evaluation set (0.70) is lower than version 0.3.0's (0.86).
-- The median detection latency on the TUSZ evaluation set was 14 s after the annotated onset.
+- The detector raises about 2 false alarms per 24 h on the TUSZ evaluation set; a rate near 1 per 24 h at high
+  sensitivity is the usual clinical goal.
+- Its sensitivity on the TUSZ evaluation set (0.68) is lower than version 0.3.0's (0.86).
+- The median detection latency on the TUSZ evaluation set was 16 s after the annotated onset.
 - The detector expects the standard 10-20 scalp montage and has not been validated on other electrode layouts or on
   neonatal EEG.
 - Performance on data from centres not represented in model selection has not been measured by the author. The
