@@ -233,8 +233,9 @@ def score9(x, chunk=4096):
     return _ensemble_mean(load_models(), np.asarray(x, np.float32), chunk)
 
 
-def score(A, R):
-    """Key 2: minimum over the 19 leave-one-electrode-out runs of the nine-network mean."""
+def score_reference(A, R):
+    """Key 2 as computed up to 0.5.0, kept for checks: minimum over the 19 leave-one-electrode-out runs of the
+    nine-network mean, one full pass per run."""
     best = None
     for chs in ELEC_CH:
         Aj, Rj = np.array(A), np.array(R)
@@ -243,6 +244,54 @@ def score(A, R):
         p = score9(model_input(Aj, Rj))
         best = p if best is None else np.minimum(best, p)
     return best
+
+
+def _pool(e, m):
+    """e: (1, C, d, T) embeddings; m: (R, C) validity per run -> (R, 2d, T), the pooling of Net.forward / NetA.pooled."""
+    mm = m[:, :, None, None].to(e.dtype)
+    mean = (e * mm).sum(1) / mm.sum(1).clamp(min=1)
+    mx = e.expand(m.shape[0], -1, -1, -1).masked_fill(mm == 0, -1e4).max(1).values
+    mx = torch.where(mm.sum(1) > 0, mx, torch.zeros_like(mx))
+    return torch.cat([mean, mx], 1)
+
+
+def _embed(x, freq, chan):
+    """Per-channel embeddings (1, C, d, T): the frequency encoder and temporal layers see one channel at a time."""
+    B, T, C, F = x.shape
+    e = freq(x.reshape(B * T * C, 1, F)).reshape(B, T, C, -1)
+    return chan(e.permute(0, 2, 3, 1).reshape(B * C, -1, T)).reshape(B, C, -1, T)
+
+
+@torch.no_grad()
+def score(A, R, chunk=4096):
+    """Key 2: minimum over the 19 leave-one-electrode-out runs of the nine-network mean. Same output as
+    score_reference (to float rounding), several times faster: a kept channel's embedding is the same in all 19 runs,
+    so each network embeds every channel once per chunk and only the pooling over channels is repeated 19 times.
+    Chunks and context are those of score9 (asym() decides per chunk whether a pair is absent)."""
+    x_full = model_input(A, R)
+    n, C, _ = x_full.shape
+    present = np.abs(x_full).sum((0, 2)) > 0
+    keep = np.ones((len(ELEC_CH), C), bool)
+    for j, chs in enumerate(ELEC_CH):
+        keep[j, chs] = False
+    valid = torch.from_numpy(present[None, :] & keep)
+    keep_t = torch.from_numpy(keep)
+    pair_keep = keep_t[:, LEFT] & keep_t[:, RIGHT]
+    pair_keep = torch.cat([pair_keep, pair_keep], 1)  # asym() returns left-right then right-left
+    models = load_models()
+    out = np.zeros((len(ELEC_CH), n), np.float32)
+    for m in models:
+        probs = []
+        for a in range(0, n, chunk):
+            lo = max(0, a - RF)
+            xt = torch.from_numpy(np.asarray(x_full[lo: a + chunk], np.float32))[None]
+            h = _pool(_embed(xt, m.freq, m.chan), valid)
+            if isinstance(m, NetA):
+                xa = asym(xt)
+                h = torch.cat([h, _pool(_embed(xa, m.freq_a, m.chan_a), (xa.abs().sum((1, 3)) > 0) & pair_keep)], 1)
+            probs.append(torch.sigmoid(m.head(m.pool(m.mix(h))).squeeze(1))[:, a - lo:].numpy())
+        out += (np.concatenate(probs, 1) if probs else 0) / len(models)
+    return out.min(0)
 
 
 def causal_mean(p, k):

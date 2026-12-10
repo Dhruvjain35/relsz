@@ -10,10 +10,11 @@ contain training code or any EEG data.
 The detector is causal. The alarm state at any second depends only on samples recorded up to that second, so
 processing a stored recording gives the same output as processing it as a stream.
 
-**Versions.** This is version 0.5.0, a two-key alarm that combines the networks of versions 0.3.0 and 0.4.0, both
-trained on the TUH EEG Seizure Corpus (TUSZ). Versions 0.4.0, 0.3.0 and 0.2.0 remain available as the images
-`ghcr.io/guhan-venkat/relsz:0.4.0`, `:0.3.0` and `:0.2.0`; their code, weights, descriptions and results are in this
-repository's history.
+**Versions.** This is version 0.5.1, a two-key alarm that combines the networks of versions 0.3.0 and 0.4.0, both
+trained on the TUH EEG Seizure Corpus (TUSZ). It gives the same output as 0.5.0 and computes the 19 electrode-removed
+runs about 17 times faster (`tests/check_fast.py`); the results below apply to both. Versions 0.5.0, 0.4.0, 0.3.0 and
+0.2.0 remain available as the images `ghcr.io/guhan-venkat/relsz:0.5.0`, `:0.4.0`, `:0.3.0` and `:0.2.0`; their code,
+weights, descriptions and results are in this repository's history.
 
 ## Method
 
@@ -125,7 +126,7 @@ With Docker, as the SzCORE benchmark runs it:
 docker run --rm --network none \
   -v /path/to/recordings:/data -v /path/to/results:/output \
   -e INPUT=recording.edf -e OUTPUT=recording.tsv \
-  ghcr.io/guhan-venkat/relsz:0.5.0
+  ghcr.io/guhan-venkat/relsz:0.5.1
 ```
 
 From source (Python 3.10 or later):
@@ -135,9 +136,8 @@ pip install .
 python -m relsz recording.edf recording.tsv
 ```
 
-The output is a tab-separated annotation file in the SzCORE format. Because of the 19 electrode-removed runs,
-processing one hour of EEG takes about 90 s with ten CPU threads (about 40 times faster than real time). No GPU and no
-network access are required at run time.
+The output is a tab-separated annotation file in the SzCORE format. The image processed a 44-minute recording in
+about 10 s on two CPU cores, start-up included. No GPU and no network access are required at run time.
 
 ## Limitations
 

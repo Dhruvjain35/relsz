@@ -1,6 +1,6 @@
 [project]
 name = "relsz"
-version = "0.5.0"
+version = "0.5.1"
 description = "Causal patient-relative channel-set seizure detector"
 requires-python = ">= 3.10"
 dependencies = ["numpy==2.5.3", "scipy==1.18.1", "torch==2.14.1", "epilepsy2bids==0.0.7"]

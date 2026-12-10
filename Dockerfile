@@ -6,7 +6,7 @@ LABEL org.opencontainers.image.title="RelSz" \
       org.opencontainers.image.description="Causal patient-relative seizure detector for scalp EEG (SzCORE format)" \
       org.opencontainers.image.source="https://github.com/guhan-venkat/relsz" \
       org.opencontainers.image.licenses="CC-BY-NC-4.0" \
-      org.opencontainers.image.version="0.5.0"
+      org.opencontainers.image.version="0.5.1"
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
 WORKDIR /app
