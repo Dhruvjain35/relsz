@@ -93,8 +93,8 @@ patients:
   precision, and lower sensitivity.
 - RelSz 0.4.0: +0.015 (-0.022 to +0.072); not separated.
 
-Versions 0.4.0 and 0.5.0 were both read once on the evaluation set (two Phase 4 candidates); with that multiplicity
-neither is separated from LookAroundNet.
+Versions 0.4.0 and 0.5.0 were each read once on the evaluation set. Allowing for those two readings, neither is
+separated from LookAroundNet.
 
 SeizureTransformer (Wu, Zhao and Yener, arXiv:2504.00336) is the highest-ranked entry of the 2025 SzCORE challenge; it
 was run from its public SzCORE container. LookAroundNet (Sverrisson and Gudmundsson, arXiv:2601.06016) was retrained

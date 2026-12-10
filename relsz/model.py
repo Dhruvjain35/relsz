@@ -1,12 +1,15 @@
-"""RelSz P7 inference pipeline (two-key alarm; Phase 4 candidate P7; TUSZ-trained).
+"""RelSz 0.5.0 inference: spectra, the two network ensembles and the two-key alarm.
 
-Same spectra as P6. Two scores per second:
-  key 1 (sensitivity): the nine RelSz 0.3.0 networks on the relative spectrum, probabilities averaged;
-  key 2 (confirmation): RelSz 0.4.0 (P6): nine networks on relative ++ level-invariant absolute spectra, minimum over
-         the 19 leave-one-electrode-out runs.
-Alarm: no alarm in the first 60 s; on while the 3 s trailing means of BOTH keys are >= 0.8 (rule frozen on TUSZ dev by
-2-fold patient cross-validation, A30; EXPERIMENTS.md "P7 frozen").
+Two scores are computed for every second of a recording:
+  key 1: the nine networks of version 0.3.0 on the relative spectrum, probabilities averaged;
+  key 2: the nine networks of version 0.4.0 on the relative and standardised absolute spectra, taking the minimum
+         over the 19 runs that each leave one electrode out.
+No alarm is raised in the first 60 s. After that the alarm is on while the 3 s trailing means of both keys are at or
+above 0.8. The rule was chosen on the TUSZ development set by two-fold cross-validation over patients.
+
+Weight files are named by ensemble: p4-* are the 0.3.0 networks and p6-* the 0.4.0 networks.
 """
+import functools
 import json
 import os
 
@@ -21,7 +24,7 @@ E19 = ("Fp1", "F3", "C3", "P3", "O1", "F7", "T3", "T5", "Fz", "Cz", "Pz", "Fp2",
 DBANANA = ("Fp1-F3", "F3-C3", "C3-P3", "P3-O1", "Fp1-F7", "F7-T3", "T3-T5", "T5-O1", "Fz-Cz", "Cz-Pz",
            "Fp2-F4", "F4-C4", "C4-P4", "P4-O2", "Fp2-F8", "F8-T4", "T4-T6", "T6-O2")
 LEFT, RIGHT = list(range(0, 8)), list(range(10, 18))  # left and right chains in DBANANA order
-T1, T2, SMOOTH, HOLD = 0.8, 0.8, 3, 1  # P7 rule (key-1 threshold, key-2 threshold, smoothing, hold)
+T1, T2, SMOOTH, HOLD = 0.8, 0.8, 3, 1  # alarm rule: key-1 threshold, key-2 threshold, smoothing (s), hold (s)
 WARMUP_S = 60  # no alarm in a file's first minute; the trailing baseline does not exist yet
 
 
@@ -49,8 +52,8 @@ def relative(a, minutes=5, block=10):
 
 
 def spectra(x, chunk=3600):
-    """x: (C, T) bipolar uV at 256 Hz -> (abs, rel), each (n_sec, C, 40) float16 as the research cache stores them
-    (tusz_prep._cache_one): absolute log power (missing channels zero) and relative log power (clipped +/-20)."""
+    """x: (C, T) bipolar uV at 256 Hz -> (abs, rel), each (n_sec, C, 40) float16, the precision used in training:
+    absolute log power (missing channels zero) and relative log power (clipped +/-20)."""
     sos = butter(4, [0.5, 70], btype="band", fs=FS, output="sos")
     valid = np.abs(x).sum(1) > 0
     x = sosfilt(sos, x.astype(np.float64), axis=1).astype(np.float32)
@@ -80,7 +83,7 @@ def spectra(x, chunk=3600):
 
 
 def model_input(A, R):
-    """(abs, rel) float16 -> (n, 18, 80) float32: rel ++ standardised abs (tusz_train.Prep, inp="both")."""
+    """(abs, rel) float16 -> (n, 18, 80) float32: relative spectrum followed by the standardised absolute one."""
     st = _stats()
     ab = np.asarray(A, np.float32)
     v = (np.abs(ab).sum((0, 2)) > 0)[None, :, None]
@@ -88,18 +91,20 @@ def model_input(A, R):
     return np.concatenate([np.asarray(R, np.float32), z], 2)
 
 
-_st = None
+WEIGHTS = os.path.join(os.path.dirname(os.path.realpath(__file__)), "weights")
 
 
+@functools.lru_cache(maxsize=None)
 def _stats():
-    global _st
-    if _st is None:
-        d = json.load(open(os.path.join(os.path.dirname(os.path.realpath(__file__)), "weights", "abs_stats.json")))
-        _st = dict(mu=np.array(d["mu"], np.float32)[None, None, :], sd=np.array(d["sd"], np.float32)[None, None, :])
-    return _st
+    """Per-band mean and SD of the absolute spectrum on the training set."""
+    with open(os.path.join(WEIGHTS, "abs_stats.json")) as f:
+        d = json.load(f)
+    return dict(mu=np.array(d["mu"], np.float32)[None, None, :], sd=np.array(d["sd"], np.float32)[None, None, :])
 
 
-ELEC_CH = [[i for i, p in enumerate(DBANANA) if e in p.split("-")] for e in sorted({e for p in DBANANA for e in p.split("-")})]
+# for each of the 19 electrodes, the bipolar derivations it takes part in
+ELECTRODES = sorted({e for p in DBANANA for e in p.split("-")})
+ELEC_CH = [[i for i, p in enumerate(DBANANA) if e in p.split("-")] for e in ELECTRODES]
 
 
 class CausalConv(nn.Module):
@@ -180,71 +185,56 @@ class NetA(Net):
         return self.head(self.pool(self.mix(h))).squeeze(1)
 
 
-_models = None
+@functools.lru_cache(maxsize=None)
+def _load(prefix, nf):
+    """The nine networks of one ensemble: three architectures, three seeds each."""
+    models = []
+    for tag, cls in ((f"{prefix}-net", Net), (f"{prefix}-neta", NetA), (f"{prefix}-netaux", Net)):
+        for s in (0, 1, 2):
+            m = cls(nf=nf)
+            m.load_state_dict(torch.load(os.path.join(WEIGHTS, f"{tag}_s{s}.pt"), map_location="cpu"))
+            models.append(m.eval())
+    return models
 
 
 def load_models():
-    global _models
-    if _models is None:
-        d = os.path.join(os.path.dirname(os.path.realpath(__file__)), "weights")
-        _models = []
-        for tag, cls in (("p6-net", Net), ("p6-neta", NetA), ("p6-netaux", Net)):
-            for s in (0, 1, 2):
-                m = cls(nf=80)
-                m.load_state_dict(torch.load(os.path.join(d, f"{tag}_s{s}.pt"), map_location="cpu"))
-                _models.append(m.eval())
-    return _models
-
-
-_models4 = None
+    """Version 0.4.0 networks (80 inputs per channel)."""
+    return _load("p6", 80)
 
 
 def load_models4():
-    global _models4
-    if _models4 is None:
-        d = os.path.join(os.path.dirname(os.path.realpath(__file__)), "weights")
-        _models4 = []
-        for tag, cls in (("p4-net", Net), ("p4-neta", NetA), ("p4-netaux", Net)):
-            for s in (0, 1, 2):
-                m = cls(nf=40)
-                m.load_state_dict(torch.load(os.path.join(d, f"{tag}_s{s}.pt"), map_location="cpu"))
-                _models4.append(m.eval())
-    return _models4
+    """Version 0.3.0 networks (40 inputs per channel)."""
+    return _load("p4", 40)
 
 
 @torch.no_grad()
-def score_p4(R, chunk=4096):
-    """Key 1: RelSz 0.3.0's nine-network mean on the relative spectrum (n, 18, 40)."""
-    x = np.asarray(R, np.float32)
+def _ensemble_mean(models, x, chunk):
+    """Mean probability of the networks for x (n, 18, F). Long recordings are scored in chunks, each preceded by
+    RF seconds of context so that every output sees its full receptive field."""
     valid = torch.from_numpy(np.abs(x).sum((0, 2)) > 0)[None]
     out = np.zeros(len(x), np.float32)
-    for m in load_models4():
+    for m in models:
         probs = []
         for a in range(0, len(x), chunk):
             lo = max(0, a - RF)
             xt = torch.from_numpy(x[lo: a + chunk])[None]
             probs.append(torch.sigmoid(m(xt, valid))[0, a - lo:].numpy())
-        out += (np.concatenate(probs) if probs else 0) / 9
+        out += (np.concatenate(probs) if probs else 0) / len(models)
     return out
 
 
-@torch.no_grad()
+def score_p4(R, chunk=4096):
+    """Key 1: mean of the nine 0.3.0 networks on the relative spectrum (n, 18, 40)."""
+    return _ensemble_mean(load_models4(), np.asarray(R, np.float32), chunk)
+
+
 def score9(x, chunk=4096):
-    """x: (n, 18, 80) model input -> nine-net mean probability (n,)."""
-    valid = torch.from_numpy(np.abs(x).sum((0, 2)) > 0)[None]
-    out = np.zeros(len(x), np.float32)
-    for m in load_models():
-        probs = []
-        for a in range(0, len(x), chunk):
-            lo = max(0, a - RF)
-            xt = torch.from_numpy(np.asarray(x[lo: a + chunk], dtype=np.float32))[None]
-            probs.append(torch.sigmoid(m(xt, valid))[0, a - lo:].numpy())
-        out += (np.concatenate(probs) if probs else 0) / 9
-    return out
+    """x: (n, 18, 80) model input -> mean probability of the nine 0.4.0 networks, (n,)."""
+    return _ensemble_mean(load_models(), np.asarray(x, np.float32), chunk)
 
 
 def score(A, R):
-    """P6 score: minimum over the 19 leave-one-electrode-out runs of the nine-net mean."""
+    """Key 2: minimum over the 19 leave-one-electrode-out runs of the nine-network mean."""
     best = None
     for chs in ELEC_CH:
         Aj, Rj = np.array(A), np.array(R)
@@ -263,13 +253,11 @@ def causal_mean(p, k):
     return ((c[t] - c[lo]) / (t - lo)).astype(np.float32)
 
 
-def alarm_mask(p, threshold=0.4, smooth=3, consecutive=5):
-    """Alarm turns on at second t once the `smooth`-second trailing mean of p has been >= threshold for `consecutive`
-    seconds ending at t, and stays on while it is >= threshold. Uses only data up to t (no back-dating)."""
-    p = causal_mean(p, smooth)
-    m = np.zeros(len(p), np.uint8)
+def _latch(on, consecutive):
+    """The alarm turns on once `on` has held for `consecutive` seconds and turns off when it stops holding."""
+    m = np.zeros(len(on), np.uint8)
     run, state = 0, False
-    for i, v in enumerate(p >= threshold):
+    for i, v in enumerate(on):
         run = run + 1 if v else 0
         if not state and run >= consecutive:
             state = True
@@ -277,6 +265,13 @@ def alarm_mask(p, threshold=0.4, smooth=3, consecutive=5):
             state = False
         m[i] = state
     return m
+
+
+def alarm_mask(p, threshold=0.4, smooth=3, consecutive=5):
+    """Single-score alarm rule of the earlier versions. The alarm turns on at second t once the `smooth`-second
+    trailing mean of p has been >= threshold for `consecutive` seconds ending at t, and stays on while it is
+    >= threshold. Uses only data up to t (no back-dating)."""
+    return _latch(causal_mean(p, smooth) >= threshold, consecutive)
 
 
 def detect(data, montage_is_bipolar):
@@ -289,13 +284,4 @@ def detect(data, montage_is_bipolar):
     k2 = causal_mean(score(A, R), SMOOTH) >= T2
     ok = k1 & k2
     ok[:WARMUP_S] = False
-    m = np.zeros(len(ok), np.uint8)
-    run, state = 0, False
-    for i, v in enumerate(ok):
-        run = run + 1 if v else 0
-        if not state and run >= HOLD:
-            state = True
-        elif state and not v:
-            state = False
-        m[i] = state
-    return m
+    return _latch(ok, HOLD)
