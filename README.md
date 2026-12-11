@@ -8,7 +8,6 @@
 [![False alarms](https://img.shields.io/badge/false%20alarms-1.9%20per%2024%20h-0969da)](#results-at-a-glance)
 [![Causal](https://img.shields.io/badge/causal-runs%20on%20a%20live%20stream-2da44e)](#method)
 [![Runs on CPU](https://img.shields.io/badge/runs%20on-CPU%2C%20offline-6e7781)](#use)
-[![SzCORE format](https://img.shields.io/badge/format-SzCORE-6e7781)](https://epilepsybenchmarks.com)
 [![License](https://img.shields.io/badge/license-CC%20BY--NC%204.0-6e7781)](LICENSE)
 
 [Results](#results-at-a-glance) | [Use](#use) | [Method](#method) | [Evaluation](#evaluation) | [Limitations](#limitations)
