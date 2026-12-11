@@ -1,4 +1,24 @@
-# RelSz: a causal, patient-relative seizure detector for scalp EEG
+<div align="center">
+
+# RelSz
+
+**A causal, patient-relative seizure detector for scalp EEG**
+
+[![Held-out TUSZ F1](https://img.shields.io/badge/held--out%20TUSZ%20F1-0.720-0969da)](#results-at-a-glance)
+[![False alarms](https://img.shields.io/badge/false%20alarms-1.9%20per%2024%20h-0969da)](#results-at-a-glance)
+[![Causal](https://img.shields.io/badge/causal-runs%20on%20a%20live%20stream-2da44e)](#method)
+[![Runs on CPU](https://img.shields.io/badge/runs%20on-CPU%2C%20offline-6e7781)](#use)
+[![SzCORE format](https://img.shields.io/badge/format-SzCORE-6e7781)](https://epilepsybenchmarks.com)
+[![License](https://img.shields.io/badge/license-CC%20BY--NC%204.0-6e7781)](LICENSE)
+
+[Results](#results-at-a-glance) | [Use](#use) | [Method](#method) | [Evaluation](#evaluation) | [Limitations](#limitations)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/tusz_f1_dark.svg">
+  <img alt="Event F1 of six seizure detectors on the held-out TUSZ evaluation set. RelSz 0.5.0 is highest at 0.720, with 1.9 false alarms per 24 h." src="assets/tusz_f1_light.svg" width="800">
+</picture>
+
+</div>
 
 Guhan Venkat (Independent). Contact: guhan.venkatachalapathi@gmail.com
 
