@@ -15,6 +15,15 @@ processing a stored recording gives the same output as processing it as a stream
 On the 43 patients of the TUSZ v2.0.6 evaluation set (128.6 h of EEG, 282 seizures), held out from training and read
 once for this release after the method, the ensemble and the alarm rule were fixed on the development set:
 
+| Rank by F1 | Detector | Event F1 | False alarms per 24 h | Causal |
+|---|---|---|---|---|
+| 1 | **RelSz 0.5.0 (this release)** | **0.720** | **1.9** | yes |
+| 2 | RelSz 0.4.0 | 0.704 | 3.2 | yes |
+| 3 | RelSz 0.3.0 | 0.686 | 9.7 | yes |
+| 4 | LookAroundNet, retrained on TUSZ (3-model ensemble) | 0.674 | 6.8 | no |
+| 5 | LookAroundNet, past-only context | 0.643 | 10.5 | yes |
+| 6 | SeizureTransformer, top-ranked entry of the 2025 SzCORE challenge | 0.476 | 22.4 | no |
+
 - **Event F1 0.720 at 1.9 false alarms per 24 h.** Precision is 0.91 (per patient, the share of alarms that matched
   a seizure, averaged). One of the 13 patients without seizures received an alarm.
 - **Highest F1 and fewest false alarms of the six detectors tested on the same patients, and the highest precision
@@ -27,6 +36,9 @@ once for this release after the method, the ensemble and the alarm rule were fix
   come after the second they score.
 - The difference from LookAroundNet (+0.046, 95% confidence interval -0.065 to +0.165) is not separated from zero.
   These results were computed by the author; an independent run on the SzCORE benchmark is pending.
+
+**Research collaboration.** Seizure research with Dr. Tobias Loddenkemper, Boston Children's Hospital and Harvard
+Medical School.
 
 **Versions.** This is version 0.5.0, a two-key alarm that combines the networks of versions 0.3.0 and 0.4.0, both
 trained on the TUH EEG Seizure Corpus (TUSZ). Versions 0.4.0, 0.3.0 and 0.2.0 remain available as the images
