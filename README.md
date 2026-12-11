@@ -4,6 +4,8 @@
 
 **A causal, patient-relative seizure detector for scalp EEG**
 
+Seizure research with **Dr. Tobias Loddenkemper**, Boston Children's Hospital and Harvard Medical School
+
 [![Held-out TUSZ F1](https://img.shields.io/badge/held--out%20TUSZ%20F1-0.720-0969da)](#results-at-a-glance)
 [![False alarms](https://img.shields.io/badge/false%20alarms-1.9%20per%2024%20h-0969da)](#results-at-a-glance)
 [![Causal](https://img.shields.io/badge/causal-runs%20on%20a%20live%20stream-2da44e)](#method)
@@ -55,9 +57,6 @@ once for this release after the method, the ensemble and the alarm rule were fix
   come after the second they score.
 - The difference from LookAroundNet (+0.046, 95% confidence interval -0.065 to +0.165) is not separated from zero.
   These results were computed by the author; an independent run on the SzCORE benchmark is pending.
-
-**Research collaboration.** Seizure research with Dr. Tobias Loddenkemper, Boston Children's Hospital and Harvard
-Medical School.
 
 **Versions.** This is version 0.5.0, a two-key alarm that combines the networks of versions 0.3.0 and 0.4.0, both
 trained on the TUH EEG Seizure Corpus (TUSZ). Versions 0.4.0, 0.3.0 and 0.2.0 remain available as the images
